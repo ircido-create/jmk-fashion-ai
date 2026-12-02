@@ -26,6 +26,8 @@ export default function BulkReconcileDialog({ open, onOpenChange, list, customer
   const [bulkSaving, setBulkSaving] = useState(false);
   const [bulkParsing, setBulkParsing] = useState(false);
   const [bulkResult, setBulkResult] = useState<ReconciliationResult | null>(null);
+  // Data do pagamento lida do extrato (a mais recente das linhas). Evita que a baixa caia no mês do lançamento.
+  const [bulkPayDate, setBulkPayDate] = useState<string | null>(null);
 
   // Cada abertura começa do zero (antes o botão da página zerava o estado).
   useEffect(() => {
@@ -33,6 +35,7 @@ export default function BulkReconcileDialog({ open, onOpenChange, list, customer
     setBulkFile(null);
     setBulkDesc("");
     setBulkResult(null);
+    setBulkPayDate(null);
   }, [open]);
 
   // Parser de extrato: aceita xlsx/xls/csv com colunas Cliente, Valor (e opcionalmente Data/CPF/CNPJ)
@@ -81,6 +84,7 @@ export default function BulkReconcileDialog({ open, onOpenChange, list, customer
 
       const result = reconcile(lite, rows);
       setBulkResult(result);
+      setBulkPayDate(rows.map((r) => r.payment_date).filter(Boolean).sort().slice(-1)[0] ?? null);
 
       const t = result.totals;
       toast.success(
@@ -106,7 +110,7 @@ export default function BulkReconcileDialog({ open, onOpenChange, list, customer
         null,
       );
       // Tudo ou nada: se uma parcela do extrato mudou desde a leitura, nenhuma é baixada.
-      await applyReceivablePayment({ actions: bulkResult.actions, paidAtIso: new Date().toISOString(), proof });
+      await applyReceivablePayment({ actions: bulkResult.actions, paidAtIso: bulkPayDate ? new Date(`${bulkPayDate}T12:00:00`).toISOString() : new Date().toISOString(), proof });
 
       const t = bulkResult.totals;
       toast.success(

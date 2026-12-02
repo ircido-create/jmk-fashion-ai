@@ -85,7 +85,7 @@ export default function Dashboard() {
       fetchAll<{ amount: number; due_date: string }>((sb) => sb.from("accounts_receivable").select("amount, due_date").eq("status", "vencido").gte("due_date", monthStart)),
       fetchAll<any>((sb) => sb.from("product_variants").select("quantity, products!inner(low_stock_threshold)")),
       fetchAll<{ total: number; sale_date: string }>((sb) => sb.from("sales").select("total, sale_date")),
-      fetchAll<{ amount_paid: number; created_at: string }>((sb) => sb.from("receivable_payments").select("amount_paid, created_at")),
+      fetchAll<{ amount_paid: number; created_at: string; payment_proofs: { payment_date: string | null } | null }>((sb) => sb.from("receivable_payments").select("amount_paid, created_at, payment_proofs(payment_date)")),
     ]);
 
     const lowStock = ls.filter((v: any) => v.quantity <= (v.products?.low_stock_threshold ?? 5)).length;
@@ -97,7 +97,8 @@ export default function Dashboard() {
       .filter((s) => toSaoPauloDate(s.sale_date) >= monthStart)
       .reduce((sum, s) => sum + Number(s.total), 0);
     const receivedMonth = receivedRows
-      .filter((p) => toSaoPauloDate(p.created_at) >= monthStart)
+      // Vale a data do pagamento (comprovante/baixa), não a do lançamento no sistema.
+      .filter((p) => toSaoPauloDate(p.payment_proofs?.payment_date ?? p.created_at) >= monthStart)
       .reduce((sum, p) => sum + Number(p.amount_paid), 0);
 
     const overdueMonth = odm.reduce((s, x) => s + Number(x.amount), 0);
