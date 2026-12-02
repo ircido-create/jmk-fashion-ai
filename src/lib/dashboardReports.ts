@@ -196,14 +196,21 @@ export async function buildDashboardReport(key: DashboardReportKey): Promise<Das
   }
 
   if (key === "receivedMonth") {
+    // Data de referência = data do pagamento (comprovante/baixa), não a do lançamento.
+    // Busca com folga de 45 dias no created_at e filtra pela data do pagamento.
+    const lookback = new Date(`${monthStart}T00:00:00-03:00`);
+    lookback.setDate(lookback.getDate() - 45);
     const allRows = await fetchAll<any>((sb) =>
       sb
         .from("receivable_payments")
-        .select("amount_paid, created_at, accounts_receivable(description, due_date, customers(name, phone))")
-        .gte("created_at", `${monthStart}T00:00:00-03:00`)
+        .select("amount_paid, created_at, payment_proofs(payment_date), accounts_receivable(description, due_date, customers(name, phone))")
+        .gte("created_at", lookback.toISOString())
         .order("created_at", { ascending: true })
     );
-    const rows = allRows.filter((r) => toSaoPauloDate(r.created_at) >= monthStart);
+    const paidDate = (r: any): string => toSaoPauloDate(r.payment_proofs?.payment_date ?? r.created_at);
+    const rows = allRows
+      .filter((r) => paidDate(r) >= monthStart)
+      .sort((a, b) => paidDate(a).localeCompare(paidDate(b)));
     const total = rows.reduce((s, r) => s + Number(r.amount_paid || 0), 0);
     return compose(
       key,
@@ -211,7 +218,7 @@ export async function buildDashboardReport(key: DashboardReportKey): Promise<Das
       `${format(now, "MMMM 'de' yyyy", { locale: ptBR })} • ${generated}`,
       ["Data", "Cliente", "Telefone", "Descrição", "Vencimento", "Valor pago"],
       rows.map((r) => [
-        fmtDate(toSaoPauloDate(r.created_at)),
+        fmtDate(paidDate(r)),
         r.accounts_receivable?.customers?.name ?? "—",
         r.accounts_receivable?.customers?.phone ?? "—",
         r.accounts_receivable?.description ?? "—",

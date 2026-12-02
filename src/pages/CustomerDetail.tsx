@@ -15,6 +15,7 @@ import { Label } from "@/components/ui/label";
 import { reconcileManualPayment, type ReceivableLite } from "@/lib/reconcile";
 import { applyReceivablePayment } from "@/lib/applyPayment";
 import PaymentPreview from "@/components/receivable/PaymentPreview";
+import SaleDateDialog from "@/components/sales/SaleDateDialog";
 
 interface Customer {
   id: string; name: string; phone: string | null; email: string | null;
@@ -42,6 +43,7 @@ export default function CustomerDetail() {
   const [loading, setLoading] = useState(true);
   const [customer, setCustomer] = useState<Customer | null>(null);
   const [sales, setSales] = useState<Sale[]>([]);
+  const [dateSale, setDateSale] = useState<Sale | null>(null);
   const [receivables, setReceivables] = useState<Receivable[]>([]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [paying, setPaying] = useState(false);
@@ -333,7 +335,12 @@ export default function CustomerDetail() {
             {sales.map((sale) => (
               <div key={sale.id} className="p-3 rounded-2xl bg-white/40 dark:bg-white/5 backdrop-blur">
                 <div className="flex items-center justify-between mb-2">
-                  <div className="text-sm font-medium">{fmtDate(sale.sale_date)}</div>
+                  <div className="text-sm font-medium flex items-center gap-2">
+                    {fmtDate(sale.sale_date)}
+                    <button type="button" className="text-xs text-primary underline-offset-2 hover:underline" onClick={() => setDateSale(sale)}>
+                      Alterar data
+                    </button>
+                  </div>
                   <div className="text-sm font-semibold text-primary">{fmtBRL(Number(sale.total))}</div>
                 </div>
                 <div className="space-y-1">
@@ -399,6 +406,7 @@ export default function CustomerDetail() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      <SaleDateDialog sale={dateSale} onOpenChange={(o) => !o && setDateSale(null)} onSaved={load} />
     </div>
   );
 }
