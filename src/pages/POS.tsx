@@ -30,6 +30,8 @@ import { CartPanel } from "./pos/CartPanel";
 import { NewCustomerDialog } from "./pos/NewCustomerDialog";
 import { ResumeDraftDialog } from "./pos/ResumeDraftDialog";
 import { DebtAgreementDialog } from "./pos/DebtAgreementDialog";
+import { saleDateToIso } from "@/components/sales/SaleDateDialog";
+import { todaySP } from "@/lib/tz";
 
 
 
@@ -67,6 +69,8 @@ export default function POS() {
   const [generateReceivables, setGenerateReceivables] = useState<boolean>(true);
   const [cashReceived, setCashReceived] = useState<string>("");
   const [notes, setNotes] = useState("");
+  // Data da venda (yyyy-MM-dd). Padrão = hoje; permite lançar na virada do mês a venda do mês anterior.
+  const [saleDate, setSaleDate] = useState<string>(() => todaySP());
   const [firstDueDate, setFirstDueDate] = useState<string>(() => {
     const d = new Date();
     d.setDate(d.getDate() + 30);
@@ -279,6 +283,7 @@ export default function POS() {
     setGenerateReceivables(true);
     setCashReceived("");
     setNotes("");
+    setSaleDate(todaySP());
     setPaymentFrequency("mensal");
     setManualInstallments([]);
     setIsAdjustingInstallments(false);
@@ -520,13 +525,28 @@ export default function POS() {
       if (saleErr) throw saleErr;
       const sale = { id: saleId as string };
 
+      // Data da venda diferente de hoje: ajusta só o sale_date (parcelas e vencimentos não mudam).
+      const saleDateChosen = /^\d{4}-\d{2}-\d{2}$/.test(saleDate) && saleDate <= todaySP() ? saleDate : todaySP();
+      let receiptDate = new Date();
+      if (saleDateChosen !== todaySP()) {
+        const { error: dateErr } = await supabase
+          .from("sales")
+          .update({ sale_date: saleDateToIso(saleDateChosen) })
+          .eq("id", sale.id);
+        if (dateErr) {
+          toast.error("Venda registrada, mas não consegui alterar a data: " + dateErr.message + ". Use 'Alterar data' em Vendas.");
+        } else {
+          receiptDate = new Date(saleDateToIso(saleDateChosen));
+        }
+      }
+
       // 4) Cupom
       const cust = selectedCustomer;
       const cashNum = Number((cashReceived || "0").toString().replace(",", ".")) || 0;
       const change = paymentMethod === "dinheiro" ? Math.max(0, cashNum - total) : 0;
       setReceipt({
         number: sale.id.slice(0, 8).toUpperCase(),
-        date: new Date(),
+        date: receiptDate,
         customer: cust,
         items: [...cart],
         subtotal: total,
@@ -940,6 +960,21 @@ export default function POS() {
                 </TabsContent>
               </Tabs>
               )}
+
+              <div className="mt-4">
+                <Label htmlFor="pdv-sale-date">Data da venda</Label>
+                <Input
+                  id="pdv-sale-date"
+                  type="date"
+                  value={saleDate}
+                  max={todaySP()}
+                  onChange={(e) => setSaleDate(e.target.value || todaySP())}
+                  className="glass-input mt-1"
+                />
+                {saleDate !== todaySP() && (
+                  <p className="text-xs text-amber-600 mt-1">Venda será lançada em {saleDate.split("-").reverse().join("/")} (não é hoje). Vencimentos das parcelas não mudam.</p>
+                )}
+              </div>
 
               <div className="mt-4">
                 <Label>Observações (opcional)</Label>
