@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { lerExtrato, extrairNome, extrairDoc } from "@/lib/bankStatement";
+import { lerExtrato, extrairNome, extrairDoc, clienteCombina } from "@/lib/bankStatement";
 
 // O extrato é a fonte que vai dar baixa sozinha nas parcelas. Um erro de
 // leitura aqui vira dinheiro lançado na cliente errada, então cada formato que
@@ -177,5 +177,70 @@ describe("extrairNome — nome repetido antes da data (extrato do Itaú)", () =>
 
   it("não confunde o traço do documento com uma data", () => {
     expect(extrairNome("PIX RECEBIDO ANA DUARTE 000.000.000-00")).toBe("ANA DUARTE");
+  });
+});
+
+// Os quatro casos que apareceram na fila do extrato em 04/12/2026, com nomes e
+// CPFs trocados por fictícios (o repositório é público), mas no mesmo formato e
+// com o mesmo tamanho de corte do campo abreviado. A tela mostrava, por
+// exemplo, "MARIA MARIA INEIDE …" e "IGOR NA IGOR NATHAN …".
+describe("extrairNome — casos da fila de 04/12/2026 (nome + CPF depois da data)", () => {
+  const casos: Array<[string, string, string]> = [
+    // inicial do sobrenome colada no campo abreviado ("MARIA I")
+    ["PIX RECEBIDO MARTA I02/12 MARTA IOLANDA DE SOUZA BRITO 111.222.333-44",
+      "MARTA IOLANDA DE SOUZA BRITO", "11122233344"],
+    // preposição cortada no campo abreviado ("LUCAS D")
+    ["PIX RECEBIDO LUCIO D02/12 LUCIO DOS SANTOS BORBA 222.333.444-55",
+      "LUCIO DOS SANTOS BORBA", "22233344455"],
+    // o corte cai no MEIO do primeiro nome ("FRANCIS" de FRANCISCA): o pedaço
+    // não é uma palavra inteira do nome, e mesmo assim tem de sumir
+    ["PIX RECEBIDO FABRICI02/12 FABRICIANA ROSA DA SILVA 333.444.555-66",
+      "FABRICIANA ROSA DA SILVA", "33344455566"],
+    // duas letras do segundo nome coladas na data ("IGOR NA")
+    ["PIX RECEBIDO IVAN NA01/12 IVAN NATANAEL DA SILVA ALVES 444.555.666-77",
+      "IVAN NATANAEL DA SILVA ALVES", "44455566677"],
+  ];
+
+  it.each(casos)("lê %s", (memo, nome, doc) => {
+    expect(extrairNome(memo)).toBe(nome);
+    expect(extrairDoc(memo)).toBe(doc);
+  });
+
+  it("vale também quando o campo abreviado não começa igual ao nome", () => {
+    // O que está antes da data é descartado inteiro, sem comparar com o resto.
+    expect(extrairNome("PIX RECEBIDO JO SANT02/12 MARIA JOSEFA SANTOS 555.666.777-88"))
+      .toBe("MARIA JOSEFA SANTOS");
+  });
+
+  it("chega certo pelo CSV inteiro, não só pela função solta", () => {
+    const csv = "Data;Lançamento;Valor\n02/12/2026;PIX RECEBIDO MARTA I02/12 MARTA IOLANDA DE SOUZA BRITO 111.222.333-44;190,00";
+    const { entries } = lerExtrato(csv);
+    expect(entries).toHaveLength(1);
+    expect(entries[0].payer_name).toBe("MARTA IOLANDA DE SOUZA BRITO");
+    expect(entries[0].payer_doc).toBe("11122233344");
+    expect(entries[0].amount).toBe(190);
+  });
+});
+
+describe("clienteCombina — busca de cliente na fila do extrato", () => {
+  it("acha a cliente pelo nome do Pix já corrigido", () => {
+    expect(clienteCombina("MARTA IOLANDA DE SOUZA BRITO", "MARTA IOLANDA DE SOUZA BRITO")).toBe(true);
+  });
+
+  it("ignora preposição, acento e ordem", () => {
+    expect(clienteCombina("Fabríciana Rosa Silva", "FABRICIANA ROSA DA SILVA")).toBe(true);
+    expect(clienteCombina("Silva, Fabriciana Rosa", "fabriciana silva")).toBe(true);
+  });
+
+  it("continua achando por pedaço do nome, como antes", () => {
+    expect(clienteCombina("Raquel Correa", "raque")).toBe(true);
+  });
+
+  it("não sugere cliente a quem falta uma das palavras digitadas", () => {
+    expect(clienteCombina("Marta Iolanda de Souza Brito", "MARTA IOLANDA BORGES")).toBe(false);
+  });
+
+  it("exige pelo menos duas letras", () => {
+    expect(clienteCombina("Ana", "a")).toBe(false);
   });
 });

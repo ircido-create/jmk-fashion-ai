@@ -5,7 +5,7 @@ import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { supabase } from "@/integrations/supabase/client";
 import { useToast } from "@/hooks/use-toast";
-import { lerExtrato, type BankEntry } from "@/lib/bankStatement";
+import { lerExtrato, clienteCombina, type BankEntry } from "@/lib/bankStatement";
 import {
   importarExtrato, listarPendentes, vincularCliente, ignorarLancamento,
   type ResumoImportacao, type LancamentoPendente,
@@ -139,10 +139,16 @@ export default function BankStatement() {
   }
 
   function candidatas(entry: LancamentoPendente): ClienteOpt[] {
-    const termo = (buscaPor[entry.id] ?? entry.payer_name ?? "").trim().toLowerCase();
+    const termo = (buscaPor[entry.id] ?? entry.payer_name ?? "").trim();
     if (termo.length < 2) return [];
+    const digitos = termo.replace(/\D/g, "");
     return clientes
-      .filter((c) => c.name.toLowerCase().includes(termo) || (c.phone ?? "").includes(termo))
+      .filter(
+        (c) =>
+          clienteCombina(c.name, termo) ||
+          // telefone só quando foi digitado número, senão "" casaria com tudo
+          (digitos.length >= 4 && (c.phone ?? "").replace(/\D/g, "").includes(digitos)),
+      )
       .slice(0, 6);
   }
 
@@ -407,7 +413,9 @@ export default function BankStatement() {
                     ))}
                     {candidatas(p).length === 0 && (
                       <span className="text-xs text-muted-foreground">
-                        digite pelo menos duas letras do nome
+                        {(buscaPor[p.id] ?? p.payer_name ?? "").trim().length < 2
+                          ? "digite pelo menos duas letras do nome"
+                          : "nenhuma cliente com esse nome — tente só o primeiro nome e o sobrenome"}
                       </span>
                     )}
                   </div>

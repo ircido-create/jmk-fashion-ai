@@ -117,6 +117,39 @@ export function extrairDoc(memo: string): string | null {
   return digitos.length === 11 || digitos.length === 14 ? digitos : null;
 }
 
+const PREPOSICOES = new Set(["DA", "DE", "DO", "DAS", "DOS", "E", "DI", "DU"]);
+
+/** Maiúsculas, sem acento, só letras/números e espaços simples. */
+function normalizar(texto: string): string {
+  return (texto || "")
+    .normalize("NFD")
+    .replace(/[̀-ͯ]/g, "")
+    .toUpperCase()
+    .replace(/[^A-Z0-9 ]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * A busca de cliente na fila do extrato. Cada palavra digitada tem de aparecer
+ * no nome da cliente, em qualquer ordem, sem ligar para acento e ignorando
+ * "DA/DE/DOS". Assim o nome do Pix, "FRANCISCA ROMANA DA SILVA", acha a
+ * cliente cadastrada como "Francisca Romana Silva".
+ *
+ * Só sugere: quem decide é a pessoa, clicando no nome. Por isso aqui pode ser
+ * mais solta que a jmk_nome_chave do banco, que dá baixa sozinha.
+ */
+export function clienteCombina(nomeCliente: string, termo: string): boolean {
+  const nome = normalizar(nomeCliente);
+  const t = normalizar(termo);
+  if (t.length < 2 || !nome) return false;
+
+  const palavras = t.split(" ").filter((p) => !PREPOSICOES.has(p));
+  // Só preposição digitada ("DA"): compara o texto inteiro, como antes.
+  if (palavras.length === 0) return nome.includes(t);
+  return palavras.every((p) => nome.includes(p));
+}
+
 function classificar(memo: string): BankEntry["kind"] {
   const t = (memo || "").toUpperCase();
   if (/\bPIX\b/.test(t)) return "pix";
