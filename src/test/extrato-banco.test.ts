@@ -148,3 +148,34 @@ describe("lerExtrato — CSV", () => {
     expect(entries[0].posted_at).toBe("2026-12-01");
   });
 });
+
+// O extrato do Itaú escreve o nome do pagador duas vezes: abreviado num campo
+// de 7 caracteres grudado na data, e depois por extenso. Antes da correção o
+// nome saía repetido ("FULANA FULANA DE TAL") e não casava com cadastro nenhum.
+// Os casos abaixo são inventados, no formato exato do banco.
+describe("extrairNome — nome repetido antes da data (extrato do Itaú)", () => {
+  const casos: Array<[string, string]> = [
+    ["PIX RECEBIDO MARIANA01/12 MARIANA FERREIRA LIMA", "MARIANA FERREIRA LIMA"],
+    // abreviação com a inicial do sobrenome colada ("TIAGO W")
+    ["PIX RECEBIDO TIAGO W01/12 TIAGO WILSON DA COSTA", "TIAGO WILSON DA COSTA"],
+    // abreviação com espaço antes da data
+    ["PIX RECEBIDO ROSANA 04/12 ROSANA GOMES", "ROSANA GOMES"],
+    // nome composto dentro do campo abreviado ("JOAO PE")
+    ["PIX RECEBIDO JOAO PE01/12 JOAO PEDRO DOS SANTOS", "JOAO PEDRO DOS SANTOS"],
+    ["PIX RECEBIDO LUCIA I02/12 LUCIA INES DE SOUZA BARROS", "LUCIA INES DE SOUZA BARROS"],
+  ];
+
+  it.each(casos)("lê %s", (memo, esperado) => {
+    expect(extrairNome(memo)).toBe(esperado);
+  });
+
+  it("não quebra o extrato que põe a data no fim", () => {
+    // Aqui não sobra nome depois da data, então a descrição inteira continua
+    // valendo — era o comportamento de antes.
+    expect(extrairNome("PIX TRANSF AMANDA DA SILVA BOENO 24/11")).toBe("AMANDA DA SILVA BOENO");
+  });
+
+  it("não confunde o traço do documento com uma data", () => {
+    expect(extrairNome("PIX RECEBIDO ANA DUARTE 000.000.000-00")).toBe("ANA DUARTE");
+  });
+});

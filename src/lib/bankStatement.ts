@@ -51,10 +51,33 @@ const RUIDO = new Set([
  * Mantém as preposições do meio do nome ("DA SILVA"), porque quem compara é a
  * função jmk_nome_chave no banco, que já sabe ignorá-las. Só o começo é limpo.
  */
+/**
+ * No extrato do Itaú o nome do pagador aparece duas vezes: primeiro abreviado,
+ * num campo de 7 caracteres grudado na data, e depois por extenso.
+ *
+ *   "PIX RECEBIDO ADRIANE01/12 ADRIANE MEIRELES LIMA 342.388.9XX-XX"
+ *                  \_____/\___/ \___________________/
+ *                  abrev.  data      nome de verdade
+ *
+ * Sem tratar isso o nome sai "ADRIANE ADRIANE MEIRELES LIMA" e não casa com
+ * cadastro nenhum. Quando sobra nome depois da data, é esse que vale.
+ *
+ * Em extrato que põe a data no fim ("AMANDA DA SILVA BOENO 24/11") não sobra
+ * nada depois dela, e aí a descrição inteira continua valendo.
+ */
+function nomeDepoisDaData(memo: string): string | null {
+  const data = memo.match(/\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?/);
+  if (!data || data.index === undefined) return null;
+
+  const resto = memo.slice(data.index + data[0].length);
+  const letras = resto.replace(/[^\p{L}]/gu, "");
+  return letras.length >= 3 ? resto : null;
+}
+
 export function extrairNome(memo: string): string | null {
   if (!memo) return null;
 
-  const limpo = memo
+  const limpo = (nomeDepoisDaData(memo) ?? memo)
     // datas e horas soltas no fim da descrição
     .replace(/\b\d{1,2}[/-]\d{1,2}([/-]\d{2,4})?\b/g, " ")
     .replace(/\b\d{1,2}:\d{2}(:\d{2})?\b/g, " ")
