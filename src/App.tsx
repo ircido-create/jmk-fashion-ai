@@ -38,6 +38,7 @@ const Settings = lazy(() => import("./pages/Settings"));
 const Install = lazy(() => import("./pages/Install"));
 const Reports = lazy(() => import("./pages/Reports"));
 const PaymentProofs = lazy(() => import("./pages/PaymentProofs"));
+const BankStatement = lazy(() => import("./pages/BankStatement"));
 const ReceivableReports = lazy(() => import("./pages/ReceivableReports"));
 const StoreOrders = lazy(() => import("./pages/StoreOrders"));
 
@@ -113,6 +114,7 @@ const App = () => (
                     <Route path="/relatorios" element={<Reports />} />
                     <Route path="/relatorios/contas-receber" element={<ReceivableReports />} />
                     <Route path="/comprovantes" element={<PaymentProofs />} />
+                    <Route path="/extrato" element={<BankStatement />} />
                     <Route path="/pedidos-loja" element={<StoreOrders />} />
                     <Route path="/instalar" element={<Install />} />
                   </Route>

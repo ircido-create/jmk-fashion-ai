@@ -1,7 +1,7 @@
 import { NavLink, useLocation } from "react-router-dom";
 import {
   LayoutDashboard, Users, Package, ArrowDownCircle, ArrowUpCircle,
-  MessageSquare, MessageCircle, UserCog, Settings, Sparkles, ShoppingBag, Smartphone, ScanLine, Camera, FileBarChart2, Receipt, Store
+  MessageSquare, MessageCircle, UserCog, Settings, Sparkles, ShoppingBag, Smartphone, ScanLine, Camera, FileBarChart2, Receipt, Store, Landmark
 } from "lucide-react";
 import {
   Sidebar, SidebarContent, SidebarGroup, SidebarGroupContent, SidebarGroupLabel,
@@ -21,6 +21,7 @@ const mainItems = [
   { title: "Contas a Pagar", url: "/contas-pagar", icon: ArrowDownCircle },
   { title: "Contas a Receber", url: "/contas-receber", icon: ArrowUpCircle },
   { title: "Comprovantes", url: "/comprovantes", icon: Receipt },
+  { title: "Extrato do banco", url: "/extrato", icon: Landmark },
   
   { title: "Relatório Contas a Receber", url: "/relatorios/contas-receber", icon: FileBarChart2 },
   { title: "Status do Dia", url: "/status", icon: Camera },
