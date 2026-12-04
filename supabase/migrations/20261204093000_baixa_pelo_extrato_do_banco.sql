@@ -210,9 +210,12 @@ DECLARE
   v_id   uuid;
   v_qtd  int;
 BEGIN
+  -- Os SELECTs abaixo usam (array_agg(c.id))[1] e não min(c.id): o Postgres não
+  -- tem min() para uuid. O valor só é usado quando v_qtd = 1, então qualquer um
+  -- dos agregados serviria — o que importa é a contagem ser exatamente um.
   -- (a) Documento do pagador bate com o CPF cadastrado. É a prova mais forte.
   IF v_doc IS NOT NULL AND length(v_doc) >= 11 THEN
-    SELECT count(*), min(c.id) INTO v_qtd, v_id
+    SELECT count(*), (array_agg(c.id))[1] INTO v_qtd, v_id
       FROM public.customers c
      WHERE NULLIF(regexp_replace(COALESCE(c.tax_id, ''), '\D', '', 'g'), '') = v_doc;
     IF v_qtd = 1 THEN RETURN v_id; END IF;
@@ -236,7 +239,7 @@ BEGIN
   --     Exige pelo menos nome e sobrenome: o banco as vezes corta o nome
   --     ("AMANDA S"), e "AMANDA" sozinho nao identifica cliente nenhuma.
   IF v_key IS NOT NULL AND position(' ' IN v_key) > 0 THEN
-    SELECT count(*), min(c.id) INTO v_qtd, v_id
+    SELECT count(*), (array_agg(c.id))[1] INTO v_qtd, v_id
       FROM public.customers c
      WHERE public.jmk_nome_chave(c.name) = v_key
         OR public.jmk_nome_chave(c.nickname) = v_key;
@@ -247,7 +250,7 @@ BEGIN
 
   -- (e) Primeiro nome + último sobrenome, se cair em uma cliente só.
   IF v_ext IS NOT NULL THEN
-    SELECT count(*), min(c.id) INTO v_qtd, v_id
+    SELECT count(*), (array_agg(c.id))[1] INTO v_qtd, v_id
       FROM public.customers c
      WHERE public.jmk_nome_extremos(c.name) = v_ext
         OR public.jmk_nome_extremos(c.nickname) = v_ext;
