@@ -244,3 +244,80 @@ describe("clienteCombina — busca de cliente na fila do extrato", () => {
     expect(clienteCombina("Ana", "a")).toBe(false);
   });
 });
+
+// O CSV do Santander quebra cada lançamento em duas linhas: a data e o tipo
+// numa, o pagador, o valor e o saldo na seguinte. Antes disso o arquivo inteiro
+// era descartado ("Não achei lançamento nesse arquivo"), porque nenhuma das
+// duas linhas sozinha tem data E valor. Arquivo fictício, no formato real.
+describe("CSV do Santander (lançamento em duas linhas)", () => {
+  const extrato = [
+    "Extrato de conta corrente",
+    "Nome;FULANO DE TAL ME",
+    "Agência;1234",
+    "Conta;12345-6",
+    "Período do extrato;30/11/2026 a 06/12/2026",
+    "Lançamentos:",
+    "Data;Lançamento;Valor;Saldo",
+    "06/12/2026;Pix recebido",
+    "MARIANA FERREIRA LIMA;225,36;1.234,56",
+    "05/12/2026;Tarifa pacote",
+    "CESTA DE SERVICOS;-45,00;1.009,20",
+  ].join("\n");
+
+  it("lê os dois lançamentos e descarta só o cabeçalho", () => {
+    const r = lerExtrato(extrato);
+    expect(r.formato).toBe("csv");
+    expect(r.entries).toHaveLength(2);
+    expect(r.ignoradas).toBe(7);
+  });
+
+  it("pega o valor, não o saldo", () => {
+    const [pix, tarifa] = lerExtrato(extrato).entries;
+    expect(pix.amount).toBe(225.36);
+    expect(tarifa.amount).toBe(-45);
+  });
+
+  it("junta o tipo da primeira linha com o pagador da segunda", () => {
+    const [pix] = lerExtrato(extrato).entries;
+    expect(pix.posted_at).toBe("2026-12-06");
+    expect(pix.payer_name).toBe("MARIANA FERREIRA LIMA");
+    expect(pix.kind).toBe("pix");
+  });
+
+  it("não tenta achar pagador em saída de dinheiro", () => {
+    const [, tarifa] = lerExtrato(extrato).entries;
+    expect(tarifa.payer_name).toBeNull();
+    expect(tarifa.kind).toBe("outro");
+  });
+
+  it("não mexe no extrato que já põe tudo numa linha só", () => {
+    const umaLinha = [
+      "data;lancamento;valor;saldo",
+      "06/12/2026;PIX RECEBIDO ROSANA GOMES;80,00;1.000,00",
+      "05/12/2026;PIX RECEBIDO TIAGO COSTA;120,00;920,00",
+    ].join("\n");
+    const r = lerExtrato(umaLinha);
+    expect(r.entries).toHaveLength(2);
+    expect(r.entries[0].amount).toBe(80);
+    expect(r.entries[0].payer_name).toBe("ROSANA GOMES");
+    expect(r.entries[1].amount).toBe(120);
+  });
+
+  it("acha o separador mesmo com cabeçalho solto antes da tabela", () => {
+    // A primeira linha não tem separador nenhum; antes o leitor decidia por ela.
+    const comVirgula = [
+      "Extrato de conta corrente",
+      "06/12/2026,PIX RECEBIDO ROSANA GOMES,80.00,1000.00",
+    ].join("\n");
+    const r = lerExtrato(comVirgula);
+    expect(r.entries).toHaveLength(1);
+    expect(r.entries[0].amount).toBe(80);
+  });
+
+  it("entende tabulação, para extrato colado de planilha", () => {
+    const comTab = "06/12/2026\tPIX RECEBIDO ROSANA GOMES\t80,00\t1.000,00";
+    const r = lerExtrato(comTab);
+    expect(r.entries).toHaveLength(1);
+    expect(r.entries[0].payer_name).toBe("ROSANA GOMES");
+  });
+});

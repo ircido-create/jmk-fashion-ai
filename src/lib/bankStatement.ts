@@ -219,25 +219,98 @@ function valorBr(bruto: string): number | null {
   return negativo ? -Math.abs(n) : n;
 }
 
+/** Data no formato brasileiro ocupando a coluna inteira. */
+const DATA_BR = /^\d{1,2}[/-]\d{1,2}[/-]\d{2,4}$/;
+
+/**
+ * O extrato em CSV do Santander quebra cada lançamento em DUAS linhas:
+ *
+ *   06/12/2026;Pix recebido
+ *   FULANA DE TAL;225,36;1.234,56
+ *
+ * A de cima traz a data e o tipo; a de baixo, quem pagou, o valor e o saldo.
+ * Sozinha nenhuma das duas é um lançamento — falta valor numa e data na outra —
+ * e o arquivo inteiro era descartado ("Não achei lançamento nesse arquivo").
+ *
+ * Quando esse par aparece, as duas viram uma linha só. Extrato que já põe tudo
+ * numa linha não é tocado, porque aí a linha da data também tem valor.
+ */
+function juntarLinhaPartida(linhas: string[][]): string[][] {
+  const temData = (cols: string[]) => cols.some((c) => DATA_BR.test(c));
+  const temValor = (cols: string[]) =>
+    cols.some((c) => !DATA_BR.test(c) && /\d/.test(c) && valorBr(c) !== null);
+
+  const saida: string[][] = [];
+  for (let i = 0; i < linhas.length; i++) {
+    const atual = linhas[i];
+    const proxima = linhas[i + 1];
+    const partida =
+      proxima !== undefined &&
+      temData(atual) &&
+      !temValor(atual) &&
+      !temData(proxima) &&
+      temValor(proxima);
+
+    if (partida) {
+      saida.push([...atual, ...proxima]);
+      i++; // a segunda linha já foi consumida
+    } else {
+      saida.push(atual);
+    }
+  }
+  return saida;
+}
+
+/**
+ * Escolhe o separador pela linha que parece a tabela, não pela primeira.
+ * Extratos começam com cabeçalho solto ("Extrato de conta corrente", nome,
+ * agência, conta), onde não há separador nenhum para contar.
+ */
+function escolherSeparador(linhas: string[]): string {
+  let melhor = ";";
+  let melhorNota = -1;
+  for (const sep of [";", ",", "\t", "|"]) {
+    // Vale o separador que mais linhas usam para isolar uma data ou um valor.
+    // A data pesa mais: um "80,00" partido ao meio deixa um "00" que parece
+    // número, então contar só número elegeria a vírgula em arquivo com TAB.
+    const nota = linhas.reduce((acc, l) => {
+      const cols = l.split(sep).map((c) => c.trim().replace(/^"|"$/g, ""));
+      if (cols.length < 2) return acc;
+      const temData = cols.some((c) => DATA_BR.test(c));
+      const temValor = cols.some((c) => {
+        const v = valorBr(c);
+        return v !== null && v !== 0 && !DATA_BR.test(c);
+      });
+      return acc + (temData ? 2 : 0) + (temValor ? 1 : 0);
+    }, 0);
+    if (nota > melhorNota) {
+      melhorNota = nota;
+      melhor = sep;
+    }
+  }
+  return melhor;
+}
+
 function lerCsv(texto: string): ParseResult {
   const entries: BankEntry[] = [];
   let ignoradas = 0;
 
-  const linhas = texto.split(/\r?\n/).filter((l) => l.trim().length > 0);
-  const sep = (linhas[0]?.match(/;/g)?.length ?? 0) >= (linhas[0]?.match(/,/g)?.length ?? 0) ? ";" : ",";
+  const brutas = texto.split(/\r?\n/).filter((l) => l.trim().length > 0);
+  const sep = escolherSeparador(brutas);
+  const linhas = juntarLinhaPartida(
+    brutas.map((l) => l.split(sep).map((c) => c.trim().replace(/^"|"$/g, ""))),
+  );
 
-  for (const linha of linhas) {
-    const cols = linha.split(sep).map((c) => c.trim().replace(/^"|"$/g, ""));
-
+  for (const cols of linhas) {
     // Data no formato brasileiro em qualquer coluna.
-    const iData = cols.findIndex((c) => /^\d{2}\/\d{2}\/\d{2,4}$/.test(c));
+    const iData = cols.findIndex((c) => DATA_BR.test(c));
     if (iData < 0) {
       ignoradas++;
       continue;
     }
-    const [d, m, a] = cols[iData].split("/");
+    const [d, m, a] = cols[iData].split(/[/-]/);
     const ano = a.length === 2 ? `20${a}` : a;
-    const data = `${ano}-${m}-${d}`;
+    const data = `${ano}-${m.padStart(2, "0")}-${d.padStart(2, "0")}`;
 
     // O valor é a última coluna numérica que não seja a própria data.
     // Em extratos com saldo, a penúltima é o valor e a última é o saldo —
@@ -247,7 +320,7 @@ function lerCsv(texto: string): ParseResult {
     cols.forEach((c, i) => {
       if (i === iData) return;
       const v = valorBr(c);
-      if (v !== null && /[\d]/.test(c) && !/^\d{2}\/\d{2}/.test(c)) numericas.push({ i, v });
+      if (v !== null && /[\d]/.test(c) && !DATA_BR.test(c)) numericas.push({ i, v });
     });
     if (numericas.length === 0) {
       ignoradas++;
