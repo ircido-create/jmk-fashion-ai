@@ -94,7 +94,7 @@ function ehTemporario(status: number): boolean {
 // ---------------------------------------------------------------------------
 // BubbleWhats
 
-async function bubbleFetch(caminho: string, corpo: unknown): Promise<ResultadoEnvio> {
+async function bubbleFetch(caminho: string, corpo: unknown, timeoutMs = 20000): Promise<ResultadoEnvio> {
   const deviceId = Deno.env.get("BUBBLEWHATS_DEVICE_ID");
   const token = Deno.env.get("BUBBLEWHATS_TOKEN");
   if (!deviceId || !token) return faltaConfig("bubblewhats", "BubbleWhats");
@@ -104,7 +104,7 @@ async function bubbleFetch(caminho: string, corpo: unknown): Promise<ResultadoEn
       method: "POST",
       headers: { Authorization: token, "Content-Type": "application/json" },
       body: JSON.stringify(corpo),
-      signal: AbortSignal.timeout(20000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     const texto = await res.text();
     let dados: unknown;
@@ -133,7 +133,7 @@ async function bubbleFetch(caminho: string, corpo: unknown): Promise<ResultadoEn
 // ---------------------------------------------------------------------------
 // Telnyx (WhatsApp Cloud API)
 
-async function telnyxFetch(whatsappMessage: unknown, destino: string): Promise<ResultadoEnvio> {
+async function telnyxFetch(whatsappMessage: unknown, destino: string, timeoutMs = 20000): Promise<ResultadoEnvio> {
   const apiKey = Deno.env.get("TELNYX_API_KEY");
   const de = Deno.env.get("TELNYX_WHATSAPP_FROM");
   if (!apiKey || !de) return faltaConfig("telnyx", "Telnyx");
@@ -162,7 +162,7 @@ async function telnyxFetch(whatsappMessage: unknown, destino: string): Promise<R
       method: "POST",
       headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
       body: JSON.stringify(corpo),
-      signal: AbortSignal.timeout(20000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     const texto = await res.text();
     let dados: any;
@@ -201,11 +201,12 @@ export async function enviarTexto(
   canal: CanalWhats,
   destino: string,
   texto: string,
+  timeoutMs?: number,
 ): Promise<ResultadoEnvio> {
   if (canal === "telnyx") {
-    return telnyxFetch({ type: "text", text: { body: texto, preview_url: false } }, destino);
+    return telnyxFetch({ type: "text", text: { body: texto, preview_url: false } }, destino, timeoutMs);
   }
-  return bubbleFetch("/send-message", { jid: paraBubble(destino), message: texto });
+  return bubbleFetch("/send-message", { jid: paraBubble(destino), message: texto }, timeoutMs);
 }
 
 /**
@@ -221,8 +222,9 @@ export async function enviarTemplate(
   destino: string,
   modelo: { nome: string; idioma?: string; variaveis?: string[] },
   textoEquivalente: string,
+  timeoutMs?: number,
 ): Promise<ResultadoEnvio> {
-  if (canal !== "telnyx") return enviarTexto(canal, destino, textoEquivalente);
+  if (canal !== "telnyx") return enviarTexto(canal, destino, textoEquivalente, timeoutMs);
 
   const parametros = (modelo.variaveis ?? []).map((v) => ({ type: "text", text: v }));
   return telnyxFetch({
@@ -232,36 +234,153 @@ export async function enviarTemplate(
       language: { policy: "deterministic", code: modelo.idioma ?? "pt_BR" },
       components: parametros.length ? [{ type: "body", parameters: parametros }] : [],
     },
-  }, destino);
+  }, destino, timeoutMs);
 }
 
 export type TipoMidia = "image" | "audio" | "video" | "document";
 
+export interface OpcoesMidia {
+  legenda?: string;
+  nomeArquivo?: string;
+  mimeType?: string;
+  /**
+   * Os bytes do arquivo. Só o BubbleWhats precisa deles, e só para imagem:
+   * o /send-image dele recusa URL em JSON (dá ENOENT 'https:undefined') e
+   * exige o arquivo em multipart. Áudio e documento vão por URL nos dois
+   * canais, e a Meta sempre vai por URL.
+   */
+  bytes?: Uint8Array;
+  timeoutMs?: number;
+}
+
+/** Monta o multipart na mão: o /send-image do BubbleWhats não aceita outra coisa. */
+function montarMultipart(
+  campos: Record<string, string>,
+  arquivo: { campo: string; nome: string; mimeType: string; bytes: Uint8Array },
+): { corpo: Uint8Array; boundary: string } {
+  const boundary = "----BWBoundary" + Math.random().toString(16).slice(2);
+  const enc = new TextEncoder();
+  const partes: Uint8Array[] = [];
+  const texto = (t: string) => partes.push(enc.encode(t));
+
+  for (const [nome, valor] of Object.entries(campos)) {
+    texto(`--${boundary}
+Content-Disposition: form-data; name="${nome}"
+
+${valor}
+`);
+  }
+  texto(
+    `--${boundary}
+Content-Disposition: form-data; name="${arquivo.campo}"; ` +
+    `filename="${arquivo.nome}"
+Content-Type: ${arquivo.mimeType}
+
+`,
+  );
+  partes.push(arquivo.bytes);
+  texto(`
+--${boundary}--
+`);
+
+  const total = partes.reduce((n, parte) => n + parte.byteLength, 0);
+  const corpo = new Uint8Array(total);
+  let pos = 0;
+  for (const parte of partes) { corpo.set(parte, pos); pos += parte.byteLength; }
+  return { corpo, boundary };
+}
+
+async function bubbleImagem(
+  destino: string,
+  opcoes: OpcoesMidia,
+): Promise<ResultadoEnvio> {
+  const deviceId = Deno.env.get("BUBBLEWHATS_DEVICE_ID");
+  const token = Deno.env.get("BUBBLEWHATS_TOKEN");
+  if (!deviceId || !token) return faltaConfig("bubblewhats", "BubbleWhats");
+  if (!opcoes.bytes) {
+    return { ok: false, canal: "bubblewhats", erro: "Imagem sem os bytes do arquivo", temporario: false };
+  }
+
+  const campos: Record<string, string> = { jid: paraBubble(destino) };
+  if (opcoes.legenda) campos.caption = opcoes.legenda.slice(0, 1024);
+  const { corpo, boundary } = montarMultipart(campos, {
+    campo: "image",
+    nome: opcoes.nomeArquivo ?? "foto.jpg",
+    mimeType: opcoes.mimeType ?? "image/jpeg",
+    bytes: opcoes.bytes,
+  });
+
+  try {
+    const res = await fetch(`https://${deviceId}.bubblewhats.com/send-image`, {
+      method: "POST",
+      headers: {
+        Authorization: token,
+        "Content-Type": `multipart/form-data; boundary=${boundary}`,
+        "Content-Length": String(corpo.byteLength),
+      },
+      body: corpo,
+      signal: AbortSignal.timeout(opcoes.timeoutMs ?? 30000),
+    });
+    const texto = await res.text();
+    let dados: any;
+    try { dados = JSON.parse(texto); } catch { dados = { raw: texto }; }
+
+    // O BubbleWhats devolve 200 com status:false quando recusa. Tratar só o
+    // código HTTP daria sucesso em envio que não aconteceu.
+    if (!res.ok || dados?.status === false) {
+      return {
+        ok: false,
+        canal: "bubblewhats",
+        erro: typeof dados?.response === "string" ? dados.response : `BubbleWhats HTTP ${res.status}`,
+        temporario: ehTemporario(res.status),
+        bruto: dados,
+      };
+    }
+    return { ok: true, canal: "bubblewhats", bruto: dados };
+  } catch (e) {
+    return {
+      ok: false,
+      canal: "bubblewhats",
+      erro: e instanceof Error ? e.message : "erro de rede",
+      temporario: true,
+    };
+  }
+}
+
 /**
- * Mídia por URL pública. O provedor é quem baixa o arquivo, então a URL precisa
- * estar acessível de fora — link assinado do Storage serve.
+ * Mídia. Na Meta tudo vai por URL pública — o provedor é quem baixa o arquivo,
+ * então um link assinado do Storage serve.
  *
- * Áudio não aceita legenda (regra da Meta), e por isso ela é ignorada ali.
+ * No BubbleWhats cada tipo tem seu endpoint e seu jeito, e imagem precisa dos
+ * bytes (veja OpcoesMidia.bytes).
+ *
+ * Áudio não aceita legenda — regra da Meta — e por isso ela é ignorada ali.
  */
 export async function enviarMidia(
   canal: CanalWhats,
   destino: string,
   tipo: TipoMidia,
   url: string,
-  opcoes?: { legenda?: string; nomeArquivo?: string },
+  opcoes: OpcoesMidia = {},
 ): Promise<ResultadoEnvio> {
   if (canal === "telnyx") {
     const midia: Record<string, unknown> = { link: url };
-    if (opcoes?.legenda && tipo !== "audio") midia.caption = opcoes.legenda;
-    if (opcoes?.nomeArquivo && tipo === "document") midia.filename = opcoes.nomeArquivo;
-    return telnyxFetch({ type: tipo, [tipo]: midia }, destino);
+    if (opcoes.legenda && tipo !== "audio") midia.caption = opcoes.legenda;
+    if (opcoes.nomeArquivo && tipo === "document") midia.filename = opcoes.nomeArquivo;
+    return telnyxFetch({ type: tipo, [tipo]: midia }, destino, opcoes.timeoutMs);
   }
 
-  const caminho = tipo === "audio" ? "/send-audio" : "/send-media";
-  return bubbleFetch(caminho, {
-    jid: paraBubble(destino),
-    url,
-    caption: tipo === "audio" ? undefined : opcoes?.legenda,
-    filename: opcoes?.nomeArquivo,
-  });
+  if (tipo === "image" || tipo === "video") return bubbleImagem(destino, opcoes);
+
+  const jid = paraBubble(destino);
+  if (tipo === "audio") {
+    // Os dois nomes de campo vão juntos: versões do BubbleWhats leem um ou outro.
+    return bubbleFetch("/send-audio", { jid, audiourl: url, audio: url }, opcoes.timeoutMs);
+  }
+  return bubbleFetch("/send-doc", {
+    jid,
+    docurl: url,
+    document: url,
+    filename: opcoes.nomeArquivo,
+  }, opcoes.timeoutMs);
 }

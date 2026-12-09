@@ -2,6 +2,8 @@
 // A BubbleWhats exige URL PÚBLICA da mídia — subimos no bucket
 // whatsapp-media e passamos uma signed URL (temporária, publicamente acessível).
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
+import { getSecret } from "../_shared/secrets.ts";
+import { canalAtivo, enviarMidia } from "../_shared/whatsapp-channel.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -84,10 +86,12 @@ Deno.serve(async (req) => {
       });
     }
 
-    const deviceId = Deno.env.get("BUBBLEWHATS_DEVICE_ID");
-    const bwToken = Deno.env.get("BUBBLEWHATS_TOKEN");
-    if (!deviceId || !bwToken) {
-      return new Response(JSON.stringify({ error: "BubbleWhats não configurado" }), {
+    const canal = await canalAtivo(getSecret);
+    const configurado = canal === "telnyx"
+      ? Boolean(Deno.env.get("TELNYX_API_KEY") && Deno.env.get("TELNYX_WHATSAPP_FROM"))
+      : Boolean(Deno.env.get("BUBBLEWHATS_DEVICE_ID") && Deno.env.get("BUBBLEWHATS_TOKEN"));
+    if (!configurado) {
+      return new Response(JSON.stringify({ error: `Canal ${canal} não configurado` }), {
         status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }
@@ -124,64 +128,27 @@ Deno.serve(async (req) => {
     }
     const publicUrl = signed.signedUrl;
 
-    // 3) Chama endpoint correto do BubbleWhats
-    const base = `https://${deviceId}.bubblewhats.com`;
-    let sendRes: Response;
-    let raw = "";
-    if (kind === "image") {
-      // BubbleWhats /send-image só aceita o arquivo via multipart no campo
-      // "image". Passar URL em JSON dispara ENOENT 'https:undefined'.
-      const boundary = "----BWBoundary" + Math.random().toString(16).slice(2);
-      const enc = new TextEncoder();
-      const chunks: Uint8Array[] = [];
-      const push = (s: string) => chunks.push(enc.encode(s));
-      push(`--${boundary}\r\nContent-Disposition: form-data; name="jid"\r\n\r\n${to}\r\n`);
-      if (caption) {
-        push(`--${boundary}\r\nContent-Disposition: form-data; name="caption"\r\n\r\n${caption.slice(0, 1024)}\r\n`);
-      }
-      push(`--${boundary}\r\nContent-Disposition: form-data; name="image"; filename="${safeName}"\r\nContent-Type: ${mimeType}\r\n\r\n`);
-      chunks.push(bytes);
-      push(`\r\n--${boundary}--\r\n`);
-      const totalLen = chunks.reduce((n, p) => n + p.byteLength, 0);
-      const body = new Uint8Array(totalLen);
-      let off = 0;
-      for (const p of chunks) { body.set(p, off); off += p.byteLength; }
-      sendRes = await fetch(`${base}/send-image`, {
-        method: "POST",
-        headers: {
-          Authorization: bwToken,
-          "Content-Type": `multipart/form-data; boundary=${boundary}`,
-          "Content-Length": String(body.byteLength),
-        },
-        body,
-      });
-      raw = await sendRes.text();
-    } else {
-      const endpoint = kind === "audio" ? `${base}/send-audio` : `${base}/send-doc`;
-      const payload: Record<string, unknown> = { jid: to };
-      if (kind === "audio") {
-        payload.audiourl = publicUrl;
-        payload.audio = publicUrl;
-      } else {
-        payload.docurl = publicUrl;
-        payload.document = publicUrl;
-        payload.filename = safeName;
-      }
-      sendRes = await fetch(endpoint, {
-        method: "POST",
-        headers: { Authorization: bwToken, "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      raw = await sendRes.text();
-    }
-    let sendJson: any; try { sendJson = JSON.parse(raw); } catch { sendJson = { raw }; }
-    if (!sendRes.ok || sendJson?.status === false) {
-      console.error("BubbleWhats media send error:", sendRes.status, raw);
-      const upstreamDown = sendRes.status >= 500;
-      const msg = typeof sendJson?.response === "string"
-        ? sendJson.response
-        : (upstreamDown ? "BubbleWhats indisponível no momento. Tente novamente em instantes." : "Falha ao enviar mídia via BubbleWhats.");
-      return new Response(JSON.stringify({ success: false, error: msg, upstream_status: sendRes.status }), {
+    // 3) Manda pelo canal ativo.
+    //
+    // A imagem vai com os bytes porque o BubbleWhats exige isso; nos outros
+    // tipos, e sempre na Meta, vale a URL assinada.
+    const tipo = kind === "image" ? "image" : kind === "audio" ? "audio" : "document";
+    const envio = await enviarMidia(canal, to, tipo, publicUrl, {
+      legenda: caption,
+      nomeArquivo: safeName,
+      mimeType,
+      bytes,
+    });
+
+    if (!envio.ok) {
+      console.error("Falha de envio de mídia:", canal, envio.erro);
+      return new Response(JSON.stringify({
+        success: false,
+        error: envio.temporario
+          ? `${envio.erro}. Tente novamente em instantes.`
+          : envio.erro,
+        canal,
+      }), {
         status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }
@@ -222,7 +189,7 @@ Deno.serve(async (req) => {
         .eq("id", conv.id);
     }
 
-    return new Response(JSON.stringify({ success: true, result: sendJson }), {
+    return new Response(JSON.stringify({ success: true, result: envio.bruto }), {
       headers: { ...corsHeaders, "Content-Type": "application/json" },
     });
   } catch (e) {

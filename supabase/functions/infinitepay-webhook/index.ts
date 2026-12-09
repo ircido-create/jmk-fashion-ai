@@ -10,6 +10,7 @@
 // gastar uma consulta, mas isso é um filtro, não a prova.
 import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { getSecret, secretsMatch } from "../_shared/secrets.ts";
+import { canalAtivo, enviarTexto } from "../_shared/whatsapp-channel.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -179,10 +180,6 @@ async function avisarPagamento(
   orderId: string,
   centavos: number,
 ) {
-  const device = await getSecret("BUBBLEWHATS_DEVICE_ID", "bubblewhats_device_id");
-  const token = await getSecret("BUBBLEWHATS_TOKEN", "bubblewhats_token");
-  if (!device || !token) return;
-
   const { data: order } = await admin
     .from("store_orders")
     .select("code, customer_name, customer_phone")
@@ -228,33 +225,26 @@ async function avisarPagamento(
     });
   }
 
+  const canal = await canalAtivo(getSecret);
+
   for (const e of envios) {
-    try {
-      const res = await fetch(`https://${device}.bubblewhats.com/send-message`, {
-        method: "POST",
-        headers: { Authorization: token, "Content-Type": "application/json" },
-        body: JSON.stringify({ jid: e.jid, message: e.msg }),
-        signal: AbortSignal.timeout(10_000),
-      });
-      if (res.ok) {
-        await admin.from("store_order_alerts").insert({ order_id: orderId, kind: e.kind, destino: e.jid });
-      } else {
-        await admin.from("whatsapp_send_failures").insert({
-          origem: "pagamento-loja",
-          endpoint: "/send-message",
-          destino: e.jid,
-          http_status: res.status,
-          detalhe: (await res.text()).slice(0, 500),
-        });
-      }
-    } catch (err) {
+    // O aviso da loja pode estar endereçado a um GRUPO. Pela Cloud API grupo não
+    // existe, e o envio volta recusado — por isso a falha é registrada em vez de
+    // sumir: na virada é por aqui que se descobre que o aviso interno precisa ir
+    // para um número, não para o grupo.
+    const envio = await enviarTexto(canal, e.jid, e.msg, 10_000);
+
+    if (envio.ok) {
+      await admin.from("store_order_alerts").insert({ order_id: orderId, kind: e.kind, destino: e.jid });
+    } else {
       await admin.from("whatsapp_send_failures").insert({
         origem: "pagamento-loja",
         endpoint: "/send-message",
         destino: e.jid,
-        http_status: 0,
-        detalhe: err instanceof Error ? err.message.slice(0, 500) : "erro de rede",
+        http_status: envio.temporario ? 0 : 400,
+        detalhe: String(envio.erro ?? "").slice(0, 500),
       });
     }
   }
 }
+

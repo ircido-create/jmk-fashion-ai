@@ -1,6 +1,8 @@
-// Envio manual de mensagem WhatsApp via BubbleWhats API
-// Docs: https://{DEVICE_ID}.bubblewhats.com/send-message
+// Envio manual de mensagem WhatsApp, pelo canal ativo (BubbleWhats ou Meta).
+// Quem decide o canal é _shared/whatsapp-channel.ts.
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
+import { getSecret } from "../_shared/secrets.ts";
+import { canalAtivo, ehGrupo, enviarTexto } from "../_shared/whatsapp-channel.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -38,43 +40,29 @@ Deno.serve(async (req) => {
       });
     }
 
-    const deviceId = Deno.env.get("BUBBLEWHATS_DEVICE_ID");
-    const bwToken = Deno.env.get("BUBBLEWHATS_TOKEN");
-    if (!deviceId || !bwToken) {
-      return new Response(JSON.stringify({ error: "BubbleWhats não configurado" }), {
-        status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" },
-      });
-    }
+    const canal = await canalAtivo(getSecret);
 
     // Preserva JID completo para grupos (contém "@g.us"); só limpa dígitos para números pessoais
     const rawTo = String(to).trim();
-    const isGroup = rawTo.includes("@g.us");
-    const jid = isGroup ? rawTo : rawTo.replace(/\D/g, "");
-    const convKey = jid; // chave usada para localizar/gravar a conversa (mesma do webhook)
-    const url = `https://${deviceId}.bubblewhats.com/send-message`;
-    const res = await fetch(url, {
-      method: "POST",
-      headers: {
-        Authorization: bwToken,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ jid, message }),
-    });
-    const text = await res.text();
-    let result: any; try { result = JSON.parse(text); } catch { result = { raw: text }; }
+    const isGroup = ehGrupo(rawTo);
+    const convKey = isGroup ? rawTo : rawTo.replace(/\D/g, "");
 
-    if (!res.ok) {
-      console.error("BubbleWhats send error:", res.status, text);
-      const upstreamDown = res.status >= 500 || res.status === 502 || res.status === 503 || res.status === 504;
+    const envio = await enviarTexto(canal, rawTo, message);
+
+    if (!envio.ok) {
+      console.error("Falha de envio:", canal, envio.erro);
       return new Response(JSON.stringify({
         success: false,
-        error: upstreamDown ? "BubbleWhats indisponível no momento (upstream 502). Tente novamente em instantes." : result,
-        upstream_status: res.status,
+        error: envio.temporario
+          ? `${envio.erro}. Tente novamente em instantes.`
+          : envio.erro,
+        canal,
       }), {
         status: 200, // evita 502 no cliente/tela em branco
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }
+    const result = envio.bruto;
 
     const admin = createClient(
       Deno.env.get("SUPABASE_URL")!,

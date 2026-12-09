@@ -9,6 +9,7 @@
 // corpo da requisição.
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { getSecret, secretsMatch } from "../_shared/secrets.ts";
+import { canalAtivo, enviarTexto } from "../_shared/whatsapp-channel.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -301,10 +302,9 @@ async function mandarWhatsApp(
     valor: number; link: string | null; entrega?: string;
   },
 ): Promise<boolean> {
-  const device = await getSecret("BUBBLEWHATS_DEVICE_ID", "bubblewhats_device_id");
-  const token = await getSecret("BUBBLEWHATS_TOKEN", "bubblewhats_token");
+  const canal = await canalAtivo(getSecret);
   const jid = p.telefone.replace(/\D/g, "");
-  if (!device || !token || !jid) return false;
+  if (!jid) return false;
 
   const primeiro = p.nome.split(" ")[0] ?? "";
   const nome = primeiro ? primeiro[0].toUpperCase() + primeiro.slice(1).toLowerCase() : "";
@@ -335,38 +335,29 @@ async function mandarWhatsApp(
       `${p.entrega === "entrega" ? "o frete" : "a retirada"}.\n\n` +
       prazo;
 
-  try {
-    const res = await fetch(`https://${device}.bubblewhats.com/send-message`, {
-      method: "POST",
-      headers: { Authorization: token, "Content-Type": "application/json" },
-      body: JSON.stringify({ jid, message: msg }),
-      signal: AbortSignal.timeout(10_000),
-    });
-    const texto = await res.text();
-    if (!res.ok) {
-      await admin.from("whatsapp_send_failures").insert({
-        origem: "pagamento-loja",
-        endpoint: "/send-message",
-        destino: jid,
-        http_status: res.status,
-        detalhe: texto.slice(0, 500),
-      });
-      return false;
-    }
-    await admin.from("store_order_alerts").insert({
-      order_id: p.order_id,
-      kind: p.link ? "link-pagamento" : "cliente",
-      destino: jid,
-    });
-    return true;
-  } catch (e) {
+  // ATENÇÃO para a virada para a Meta: esta mensagem COMEÇA a conversa — a
+  // cliente acabou de comprar no site, não no WhatsApp, então a janela de 24h
+  // não está aberta. Pela Cloud API isso exige um modelo aprovado, que ainda
+  // não existe para o aviso de pedido da loja. Enquanto não existir, o envio
+  // volta como falha e fica registrado em whatsapp_send_failures, do mesmo
+  // jeito que uma falha do aparelho — não se perde o rastro.
+  const envio = await enviarTexto(canal, jid, msg, 10_000);
+
+  if (!envio.ok) {
     await admin.from("whatsapp_send_failures").insert({
       origem: "pagamento-loja",
       endpoint: "/send-message",
       destino: jid,
-      http_status: 0,
-      detalhe: e instanceof Error ? e.message.slice(0, 500) : "erro de rede",
+      http_status: envio.temporario ? 0 : 400,
+      detalhe: String(envio.erro ?? "").slice(0, 500),
     });
     return false;
   }
+
+  await admin.from("store_order_alerts").insert({
+    order_id: p.order_id,
+    kind: p.link ? "link-pagamento" : "cliente",
+    destino: jid,
+  });
+  return true;
 }

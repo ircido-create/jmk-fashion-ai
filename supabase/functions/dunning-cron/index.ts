@@ -1,6 +1,16 @@
-// Cobrança automática diária via BubbleWhats
+// Cobrança automática diária pelo WhatsApp.
+//
+// O canal (BubbleWhats ou Meta) é escolhido em _shared/whatsapp-channel.ts.
+// Pela Meta a mensagem precisa ser um modelo aprovado, porque a cobrança começa
+// a conversa — e fora das 24h desde a última mensagem da cliente só modelo passa.
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { getSecret } from "../_shared/secrets.ts";
+import { canalAtivo, enviarTemplate } from "../_shared/whatsapp-channel.ts";
+
+// Os nomes são os cadastrados na Meta. Ficam em variável para poder corrigir
+// sem republicar, caso a aprovação saia com outro nome.
+const MODELO_LEMBRETE = Deno.env.get("WHATSAPP_TEMPLATE_LEMBRETE") ?? "jmk_lembrete_vencimento";
+const MODELO_COBRANCA = Deno.env.get("WHATSAPP_TEMPLATE_COBRANCA") ?? "jmk_cobranca_vencida";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -130,11 +140,17 @@ Deno.serve(async (req) => {
   };
 
   try {
-    const deviceId = Deno.env.get("BUBBLEWHATS_DEVICE_ID");
-    const bwToken = Deno.env.get("BUBBLEWHATS_TOKEN");
-    if (!deviceId || !bwToken) {
+    // Qual canal vai levar as mensagens de hoje. Decidido uma vez, não a cada
+    // cliente: a rodada inteira sai pelo mesmo caminho.
+    const canal = await canalAtivo(getSecret);
+
+    if (canal === "bubblewhats" && !(Deno.env.get("BUBBLEWHATS_DEVICE_ID") && Deno.env.get("BUBBLEWHATS_TOKEN"))) {
       await fecharRun({ status: "falha", erro: "BubbleWhats não configurado" });
       return json({ skipped: "BubbleWhats não configurado" });
+    }
+    if (canal === "telnyx" && !(Deno.env.get("TELNYX_API_KEY") && Deno.env.get("TELNYX_WHATSAPP_FROM"))) {
+      await fecharRun({ status: "falha", erro: "Telnyx não configurado" });
+      return json({ skipped: "Telnyx não configurado" });
     }
 
     const today = new Date(new Date().toLocaleString("en-US", {timeZone: "America/Sao_Paulo"})).toISOString().slice(0, 10);
@@ -181,12 +197,24 @@ Deno.serve(async (req) => {
     let skippedBlocked = 0;
     let skippedOld = 0;
     const erros: string[] = [];
-    const url = `https://${deviceId}.bubblewhats.com/send-message`;
 
     const dataBR = (d: unknown) => {
       const m = String(d).match(/^(\d{4})-(\d{2})-(\d{2})/);
       return m ? `${m[3]}/${m[2]}/${m[1]}` : String(d);
     };
+
+    /**
+     * As quatro lacunas do modelo da Meta, na ordem: {{1}} nome, {{2}} valor,
+     * {{3}} do que se trata, {{4}} data. São os mesmos quatro pedaços que os
+     * textos abaixo encaixam — e precisam continuar na mesma ordem dos modelos
+     * cadastrados, senão a cliente recebe o valor no lugar do nome.
+     */
+    const variaveisDaMensagem = (nome: string, r: any) => [
+      String(nome),
+      String(r.amount),
+      String(r.description ?? "sua comprinha"),
+      dataBR(r.due_date),
+    ];
 
     const mensagemLembrete = (nome: string, r: any) =>
       `Bom dia, ${nome} 💕 Aqui é da JMK! Passando só para lembrar com carinho que sua parcela de R$ ${r.amount} (${r.description ?? "sua comprinha"}) vence hoje (${dataBR(r.due_date)}). Se precisar do Pix ou de qualquer ajuda, é só me chamar. Que Deus te abençoe! 🌸\n\n👉🏻 Se já pagou, desconsidere este lembrete!`;
@@ -232,52 +260,52 @@ Deno.serve(async (req) => {
 
         const jid = phone.includes("@") ? phone : `${phone}@s.whatsapp.net`;
 
-        try {
-          const res = await fetch(url, {
-            method: "POST",
-            headers: { Authorization: bwToken, "Content-Type": "application/json" },
-            body: JSON.stringify({ jid, message: msg }),
-            // Sem timeout, um envio pendurado trava a rodada inteira até o limite da
-            // edge function, e os clientes seguintes da fila não são cobrados.
-            signal: AbortSignal.timeout(8000),
+        // Pela Meta a cobrança sai como modelo aprovado — é o único jeito de
+        // começar conversa fora das 24h. O texto montado acima vai junto porque
+        // no BubbleWhats é ele que é enviado, e porque é ele que fica gravado no
+        // histórico: a cliente precisa ver na tela o que de fato recebeu.
+        const envio = await enviarTemplate(
+          canal,
+          jid,
+          {
+            nome: tipo === "lembrete" ? MODELO_LEMBRETE : MODELO_COBRANCA,
+            variaveis: variaveisDaMensagem(cust.name, r),
+          },
+          msg,
+          // 8s de propósito: um envio pendurado não pode travar a rodada e
+          // deixar o resto da fila sem cobrança.
+          8000,
+        );
+
+        if (envio.ok) {
+          await supabase.from("dunning_logs").insert({
+            customer_id: r.customer_id,
+            receivable_id: r.id,
+            message: msg,
+            sent_at: new Date().toISOString()
           });
 
-          if (res.ok) {
-            await supabase.from("dunning_logs").insert({
-              customer_id: r.customer_id,
-              receivable_id: r.id,
-              message: msg,
+          // CRITICAL: Salva também em whatsapp_messages para aparecer na aba de conversas
+          const { data: conv } = await supabase
+            .from("whatsapp_conversations")
+            .select("id")
+            .eq("customer_phone", phone)
+            .maybeSingle();
+
+          if (conv) {
+            await supabase.from("whatsapp_messages").insert({
+              conversation_id: conv.id,
+              direction: "outbound",
+              content: msg,
               sent_at: new Date().toISOString()
             });
-
-            // CRITICAL: Salva também em whatsapp_messages para aparecer na aba de conversas
-            const { data: conv } = await supabase
-              .from("whatsapp_conversations")
-              .select("id")
-              .eq("customer_phone", phone)
-              .maybeSingle();
-
-            if (conv) {
-              await supabase.from("whatsapp_messages").insert({
-                conversation_id: conv.id,
-                direction: "outbound",
-                content: msg,
-                sent_at: new Date().toISOString()
-              });
-            }
-
-            if (tipo === "lembrete") reminders++; else sent++;
-          } else {
-            failed++;
-            const errText = (await res.text()).slice(0, 200);
-            console.error(`Falha envio BubbleWhats (${phone}):`, res.status, errText);
-            if (erros.length < 5) erros.push(`${phone}: HTTP ${res.status} ${errText}`);
           }
-        } catch (fetchErr) {
+
+          if (tipo === "lembrete") reminders++; else sent++;
+        } else {
           failed++;
-          const detalhe = fetchErr instanceof Error ? fetchErr.message : "erro de rede";
-          console.error(`Erro de rede ao enviar para ${phone}:`, detalhe);
-          if (erros.length < 5) erros.push(`${phone}: ${detalhe}`);
+          console.error(`Falha de envio (${canal}) para ${phone}:`, envio.erro);
+          if (erros.length < 5) erros.push(`${phone}: ${envio.erro}`);
         }
 
     };
