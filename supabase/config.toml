@@ -13,3 +13,8 @@ verify_jwt = false
 # (?k=) e, principalmente, a confirmação em /payment_check.
 [functions.infinitepay-webhook]
 verify_jwt = false
+
+# Chamada pelo Telnyx (Meta Cloud API): sem JWT. A autorização é a assinatura
+# Ed25519 do próprio Telnyx, conferida dentro da função sobre o corpo bruto.
+[functions.whatsapp-inbound-meta]
+verify_jwt = false

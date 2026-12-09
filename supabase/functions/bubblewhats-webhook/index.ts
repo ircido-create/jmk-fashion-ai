@@ -13,6 +13,7 @@ import {
   synthesizeVoice,
 } from "../_shared/monica-core.ts";
 import { getSecret } from "../_shared/secrets.ts";
+import { canalAtivo, enviarMidia, enviarTexto } from "../_shared/whatsapp-channel.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -126,6 +127,12 @@ async function bwPost(path: string, body: unknown): Promise<{ ok: boolean; statu
 
 async function ensureGroupWebhookConfig() {
   if (groupWebhookConfigEnsured) return;
+  // Isto registra a URL de webhook no APARELHO. Pela Meta não existe aparelho
+  // para configurar, e insistir só encheria o log de erro a cada mensagem.
+  if ((await canalAtivo(getSecret)) === "telnyx") {
+    groupWebhookConfigEnsured = true;
+    return;
+  }
   // A URL registrada precisa carregar o segredo, senão o próprio BubbleWhats
   // passa a bater aqui sem credencial e leva 404.
   const secret = await webhookSecret();
@@ -142,8 +149,22 @@ async function ensureGroupWebhookConfig() {
   }
 }
 
+/**
+ * Resposta em texto, pelo canal ativo.
+ *
+ * Mantém o retorno { ok, status, text } porque seis pontos deste arquivo leem
+ * esse formato — a troca de canal não precisava mexer em nenhum deles.
+ */
 async function sendText(to: string, message: string) {
-  return bwPost("/send-message", { jid: to, message });
+  const canal = await canalAtivo(getSecret);
+  const envio = await enviarTexto(canal, to, message, 9000);
+  if (!envio.ok) {
+    const detalhe = String(envio.erro ?? "falha de envio");
+    console.error(`envio de texto recusado (${canal}): ${detalhe}`);
+    await registrarFalhaEnvio("/send-message", to, envio.temporario ? 0 : 400, detalhe);
+    return { ok: false, status: envio.temporario ? 0 : 400, text: detalhe };
+  }
+  return { ok: true, status: 200, text: JSON.stringify(envio.bruto ?? {}) };
 }
 
 async function sendImage(to: string, imageUrl: string, caption: string) {
@@ -151,6 +172,21 @@ async function sendImage(to: string, imageUrl: string, caption: string) {
     console.error("sendImage: URL inválida:", imageUrl);
     return { ok: false, status: 0, text: "invalid url" };
   }
+  // Pela Meta basta o link: o provedor é quem baixa o arquivo. Todo o trabalho
+  // abaixo (baixar, montar multipart, três tentativas) existe por exigência do
+  // BubbleWhats, e não vale repetir onde não é necessário.
+  const canal = await canalAtivo(getSecret);
+  if (canal === "telnyx") {
+    const envio = await enviarMidia(canal, to, "image", imageUrl, { legenda: caption, timeoutMs: 15000 });
+    if (!envio.ok) {
+      const detalhe = String(envio.erro ?? "falha de envio");
+      console.error("envio de imagem recusado (telnyx):", detalhe);
+      await registrarFalhaEnvio("/send-image", to, envio.temporario ? 0 : 400, detalhe);
+      return { ok: false, status: envio.temporario ? 0 : 400, text: detalhe };
+    }
+    return { ok: true, status: 200, text: JSON.stringify(envio.bruto ?? {}) };
+  }
+
   // BubbleWhats /send-image aceita multipart com o arquivo em "image".
   // Deno fetch+FormData estava enviando chunked; a nginx do BubbleWhats
   // rejeita (500 ENOENT). Montamos o body multipart manualmente com
@@ -234,6 +270,14 @@ async function sendVoiceNote(to: string, bytes: Uint8Array, mime: string): Promi
       .from("whatsapp-media")
       .createSignedUrl(path, 60 * 60 * 24);
     if (!signed?.signedUrl) return false;
+    // A URL assinada serve aos dois canais: o BubbleWhats tem endpoint próprio
+    // de nota de voz, a Meta manda como áudio comum.
+    const canalVoz = await canalAtivo(getSecret);
+    if (canalVoz === "telnyx") {
+      const envio = await enviarMidia(canalVoz, to, "audio", signed.signedUrl, { timeoutMs: 15000 });
+      if (!envio.ok) console.error("envio de áudio recusado (telnyx):", envio.erro);
+      return envio.ok;
+    }
     const r = await bwPost("/send-voice-note", { jid: to, audiourl: signed.signedUrl });
     return r.ok;
   } catch (e) {

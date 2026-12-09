@@ -59,11 +59,28 @@ export function paraBubble(destino: string): string {
 export function paraE164(destino: string): string | null {
   const d = String(destino).replace(/\D/g, "");
   if (!d) return null;
-  if (d.startsWith("55")) return d.length >= 12 && d.length <= 13 ? `+${d}` : null;
-  // 10 dígitos = fixo com DDD, 11 = celular com DDD.
+
+  // A conta é pelo COMPRIMENTO, não pelo prefixo — e isso importa: o DDD 55
+  // existe (região de Santa Maria, RS). Olhar só os dois primeiros dígitos
+  // faria o sistema achar que 55 99988-7766 já tem código de país e recusar o
+  // número de uma cliente de verdade.
+  //
+  //   10 dígitos = DDD + fixo de 8      → falta o 55
+  //   11 dígitos = DDD + celular de 9   → falta o 55
+  //   12 dígitos = 55 + DDD + fixo      → completo
+  //   13 dígitos = 55 + DDD + celular   → completo
   if (d.length === 10 || d.length === 11) return `+55${d}`;
-  // Já veio com código de outro país.
-  return d.length >= 11 ? `+${d}` : null;
+  if ((d.length === 12 || d.length === 13) && d.startsWith("55")) return `+${d}`;
+
+  // Doze dígitos ou mais sem o 55: número de fora, passa como veio.
+  //
+  // Onze dígitos são ambíguos — um celular brasileiro sem o 55 e um número dos
+  // Estados Unidos (1 + dez dígitos) têm o mesmo tamanho, e não há como
+  // distinguir. A regra acima resolve a favor do Brasil, de propósito: as
+  // clientes da loja são brasileiras e o cadastro guarda telefone sem o 55 com
+  // frequência. Cliente de fora precisa estar cadastrada com o código do país,
+  // o que dá doze dígitos ou mais e cai aqui.
+  return d.length >= 12 ? `+${d}` : null;
 }
 
 export function ehGrupo(destino: string): boolean {
