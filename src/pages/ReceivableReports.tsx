@@ -27,6 +27,7 @@ import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import { salvarPdf } from "@/lib/savePdf";
 import * as XLSX from "xlsx";
+import { bucketOf, saldoDe, valorOriginalDe, type Bucket } from "@/lib/receivableStatus";
 
 // ---------- tipos ----------
 type Customer = {
@@ -43,8 +44,6 @@ type Receivable = {
 };
 type Payment = { id: string; receivable_id: string; amount_paid: number; created_at: string };
 
-type Bucket = "pago" | "parcial" | "pendente" | "vencido";
-
 // ---------- helpers ----------
 const brl = (n: number) =>
   new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(n || 0);
@@ -52,17 +51,12 @@ const fmt = (d: string | null | undefined) =>
   d ? new Date(d + (d.length === 10 ? "T00:00:00" : "")).toLocaleDateString("pt-BR") : "—";
 const todayISO = () => new Date().toISOString().slice(0, 10);
 
-function bucketOf(r: Receivable, paid: number): Bucket {
-  if (r.status === "pago" || paid + 0.005 >= Number(r.amount)) return "pago";
-  if (paid > 0.005) return "parcial";
-  if (r.due_date < todayISO()) return "vencido";
-  return "pendente";
-}
 const bucketColor: Record<Bucket, string> = {
   pago: "bg-emerald-500/15 text-emerald-600 border-emerald-500/30",
   parcial: "bg-amber-500/15 text-amber-600 border-amber-500/30",
   pendente: "bg-sky-500/15 text-sky-600 border-sky-500/30",
   vencido: "bg-rose-500/15 text-rose-600 border-rose-500/30",
+  cancelado: "bg-muted text-muted-foreground border-border",
 };
 
 function daysBetween(iso: string, ref = todayISO()) {
@@ -153,6 +147,7 @@ export default function ReceivableReports() {
     sale: Sale | null;
     paid: number;
     saldo: number;
+    valorOriginal: number;
     bucket: Bucket;
     diasAtraso: number;
   };
@@ -164,9 +159,12 @@ export default function ReceivableReports() {
       const sale = sales.find((s) => s.customer_id === r.customer_id) || null; // best-effort
       return {
         r, c, sale, paid,
-        saldo: Math.max(0, Number(r.amount) - paid),
+        saldo: saldoDe(r, paid, bucket),
+        valorOriginal: valorOriginalDe(r, paid, bucket),
         bucket,
-        diasAtraso: bucket === "pago" ? 0 : Math.max(0, daysBetween(r.due_date)),
+        diasAtraso: bucket === "pago" || bucket === "cancelado"
+          ? 0
+          : Math.max(0, daysBetween(r.due_date)),
       };
     });
   }, [receivables, paymentByRec, custMap, sales]);
@@ -178,13 +176,16 @@ export default function ReceivableReports() {
     const min = Number(minVal) || -Infinity;
     const max = Number(maxVal) || Infinity;
     return rowsAll.filter((row) => {
+      // Parcela cancelada não é conta a receber: só aparece quando pedida de
+      // propósito, nunca em "Todos os status".
+      if (statusFilter === "todos" && row.bucket === "cancelado") return false;
       if (statusFilter !== "todos" && row.bucket !== statusFilter) return false;
       // data
       const dv = row.r[dateField as keyof Receivable] as string | null;
       if (from && (!dv || dv.slice(0, 10) < from)) return false;
       if (to && (!dv || dv.slice(0, 10) > to)) return false;
       // valor
-      if (Number(row.r.amount) < min || Number(row.r.amount) > max) return false;
+      if (row.valorOriginal < min || row.valorOriginal > max) return false;
       // pagamento
       if (paymentFilter !== "todos") {
         const pm = row.sale?.payment_method || "";
@@ -206,9 +207,9 @@ export default function ReceivableReports() {
   // ---------- KPIs ----------
   const kpis = useMemo(() => {
     const today = todayISO();
-    const totalOriginal = rows.reduce((s, r) => s + Number(r.r.amount), 0);
+    const totalOriginal = rows.reduce((s, r) => s + r.valorOriginal, 0);
     const totalPago = rows.reduce((s, r) => s + r.paid, 0);
-    const totalAberto = rows.reduce((s, r) => (r.bucket === "pago" ? s : s + r.saldo), 0);
+    const totalAberto = rows.reduce((s, r) => s + r.saldo, 0);
     const totalVencido = rows.filter((r) => r.bucket === "vencido").reduce((s, r) => s + r.saldo, 0);
     const totalAVencer = rows.filter((r) => r.bucket === "pendente").reduce((s, r) => s + r.saldo, 0);
     const inadimplentes = new Set(
@@ -257,9 +258,9 @@ export default function ReceivableReports() {
         customer: row.c, qtd: 0, total: 0, pago: 0, aberto: 0, vencido: 0, saldo: 0,
       };
       cur.qtd += 1;
-      cur.total += Number(row.r.amount);
+      cur.total += row.valorOriginal;
       cur.pago += row.paid;
-      if (row.bucket !== "pago") cur.saldo += row.saldo;
+      cur.saldo += row.saldo;
       if (row.bucket === "vencido") cur.vencido += row.saldo;
       if (row.bucket === "pendente") cur.aberto += row.saldo;
       m.set(key, cur);
@@ -322,7 +323,7 @@ export default function ReceivableReports() {
     const c: Record<Bucket, number> = { pago: 0, parcial: 0, pendente: 0, vencido: 0 };
     rows.forEach((r) => (c[r.bucket] += r.saldo || r.paid));
     return [
-      { name: "Pago", value: rows.reduce((s, r) => s + (r.bucket === "pago" ? Number(r.r.amount) : 0), 0), color: "#10b981" },
+      { name: "Pago", value: rows.reduce((s, r) => s + (r.bucket === "pago" ? r.valorOriginal : 0), 0), color: "#10b981" },
       { name: "Parcial", value: c.parcial, color: "#f59e0b" },
       { name: "A vencer", value: c.pendente, color: "#0ea5e9" },
       { name: "Vencido", value: c.vencido, color: "#f43f5e" },
@@ -349,7 +350,7 @@ export default function ReceivableReports() {
       let x = 0;
       if (sortKey === "vencimento") x = a.r.due_date.localeCompare(b.r.due_date);
       if (sortKey === "cliente") x = (a.c?.name || "").localeCompare(b.c?.name || "");
-      if (sortKey === "valor") x = Number(a.r.amount) - Number(b.r.amount);
+      if (sortKey === "valor") x = a.valorOriginal - b.valorOriginal;
       if (sortKey === "saldo") x = a.saldo - b.saldo;
       if (sortKey === "atraso") x = a.diasAtraso - b.diasAtraso;
       return sortDir === "asc" ? x : -x;
@@ -379,7 +380,7 @@ export default function ReceivableReports() {
       Emissão: r.r.created_at?.slice(0, 10) || "",
       Vencimento: r.r.due_date,
       "Dias em atraso": r.diasAtraso,
-      "Valor original": Number(r.r.amount),
+      "Valor original": Number(r.valorOriginal.toFixed(2)),
       Pago: Number(r.paid.toFixed(2)),
       Saldo: Number(r.saldo.toFixed(2)),
       Status: r.bucket,
@@ -409,7 +410,7 @@ export default function ReceivableReports() {
         r.c?.name || "—",
         fmt(r.r.due_date),
         r.diasAtraso ? `${r.diasAtraso}d` : "—",
-        brl(Number(r.r.amount)),
+        brl(r.valorOriginal),
         brl(r.paid),
         brl(r.saldo),
         r.bucket,
@@ -495,6 +496,7 @@ export default function ReceivableReports() {
               <SelectItem value="vencido">Vencido</SelectItem>
               <SelectItem value="parcial">Parcial</SelectItem>
               <SelectItem value="pago">Pago</SelectItem>
+              <SelectItem value="cancelado">Cancelado</SelectItem>
             </SelectContent>
           </Select>
 
@@ -645,7 +647,7 @@ export default function ReceivableReports() {
                       <TableCell className="max-w-[200px] truncate">{r.r.description || "—"}</TableCell>
                       <TableCell>{fmt(r.r.due_date)}</TableCell>
                       <TableCell className="text-right">{r.diasAtraso ? `${r.diasAtraso}d` : "—"}</TableCell>
-                      <TableCell className="text-right">{brl(Number(r.r.amount))}</TableCell>
+                      <TableCell className="text-right">{brl(r.valorOriginal)}</TableCell>
                       <TableCell className="text-right">{brl(r.paid)}</TableCell>
                       <TableCell className="text-right font-medium">{brl(r.saldo)}</TableCell>
                       <TableCell>
@@ -886,18 +888,22 @@ function CustomerStatementDialog({
 }: {
   customer: Customer | null;
   onClose: () => void;
-  rows: { r: Receivable; paid: number; saldo: number; bucket: Bucket }[];
+  rows: { r: Receivable; paid: number; saldo: number; valorOriginal: number; bucket: Bucket }[];
   payments: Payment[];
 }) {
   const events = useMemo(() => {
     if (!customer) return [];
     const arr: { date: string; kind: "titulo" | "pagamento"; label: string; value: number }[] = [];
     rows.forEach((r) => {
+      // Pelo valor original, não por amount: amount já vem reduzido pelos
+      // pagamentos parciais, e os pagamentos entram logo abaixo com sinal
+      // negativo. Somar os dois descontaria o mesmo dinheiro duas vezes.
+      if (r.bucket === "cancelado") return;
       arr.push({
         date: r.r.created_at.slice(0, 10),
         kind: "titulo",
         label: `Título ${r.r.description || ""} — venc. ${fmt(r.r.due_date)}`,
-        value: Number(r.r.amount),
+        value: r.valorOriginal,
       });
     });
     payments.forEach((p) => {
@@ -916,7 +922,7 @@ function CustomerStatementDialog({
     });
   }, [rows, payments, customer]);
 
-  const totalTit = rows.reduce((s, r) => s + Number(r.r.amount), 0);
+  const totalTit = rows.reduce((s, r) => s + (r.bucket === "cancelado" ? 0 : r.valorOriginal), 0);
   const totalPag = rows.reduce((s, r) => s + r.paid, 0);
   const saldo = totalTit - totalPag;
 
