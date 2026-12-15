@@ -157,14 +157,27 @@ export default function BankStatement() {
     try {
       const r = await vincularCliente(entry.id, cliente.id);
       await recarregarFila();
-      toast({
-        title: r.status === "conciliado" ? "Baixa feita" : "Vinculado, mas sem baixa",
-        description:
-          r.status === "conciliado"
-            ? `${reais(entry.amount)} de ${cliente.name}. Da próxima vez esse pagador entra sozinho.`
-            : r.nota ?? "Confira a conta da cliente.",
-        variant: r.status === "conciliado" ? undefined : "destructive",
-      });
+      // Tres desfechos: virou baixa, ja estava baixado (sai da fila sozinho) ou
+      // sobrou algo para conferir. So o ultimo e problema.
+      if (r.status === "conciliado") {
+        toast({
+          title: "Baixa feita",
+          description: `${reais(entry.amount)} de ${cliente.name}. Da próxima vez esse pagador entra sozinho.`,
+        });
+      } else if (r.status === "ja_baixado") {
+        toast({
+          title: "Já estava baixado",
+          description:
+            `${reais(entry.amount)} de ${cliente.name} já tinha sido baixado pelo comprovante. ` +
+            "Tirei da fila; nenhuma parcela foi mexida. Da próxima vez esse pagador entra sozinho.",
+        });
+      } else {
+        toast({
+          title: "Vinculado, mas sem baixa",
+          description: r.nota ?? "Confira a conta da cliente.",
+          variant: "destructive",
+        });
+      }
     } catch (e) {
       toast({
         title: "Não deu para vincular",
