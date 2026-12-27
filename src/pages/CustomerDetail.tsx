@@ -16,6 +16,7 @@ import { reconcileManualPayment, type ReceivableLite } from "@/lib/reconcile";
 import { applyReceivablePayment } from "@/lib/applyPayment";
 import PaymentPreview from "@/components/receivable/PaymentPreview";
 import SaleDateDialog from "@/components/sales/SaleDateDialog";
+import SaleCustomerDialog from "@/components/sales/SaleCustomerDialog";
 
 interface Customer {
   id: string; name: string; phone: string | null; email: string | null;
@@ -44,6 +45,7 @@ export default function CustomerDetail() {
   const [customer, setCustomer] = useState<Customer | null>(null);
   const [sales, setSales] = useState<Sale[]>([]);
   const [dateSale, setDateSale] = useState<Sale | null>(null);
+  const [custSale, setCustSale] = useState<Sale | null>(null);
   const [receivables, setReceivables] = useState<Receivable[]>([]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [paying, setPaying] = useState(false);
@@ -340,6 +342,9 @@ export default function CustomerDetail() {
                     <button type="button" className="text-xs text-primary underline-offset-2 hover:underline" onClick={() => setDateSale(sale)}>
                       Alterar data
                     </button>
+                    <button type="button" className="text-xs text-primary underline-offset-2 hover:underline" onClick={() => setCustSale(sale)}>
+                      Alterar cliente
+                    </button>
                   </div>
                   <div className="text-sm font-semibold text-primary">{fmtBRL(Number(sale.total))}</div>
                 </div>
@@ -407,6 +412,7 @@ export default function CustomerDetail() {
         </DialogContent>
       </Dialog>
       <SaleDateDialog sale={dateSale} onOpenChange={(o) => !o && setDateSale(null)} onSaved={load} />
+      <SaleCustomerDialog sale={custSale} currentCustomerId={id} currentCustomerName={customer?.name} onOpenChange={(o) => !o && setCustSale(null)} onSaved={() => { setCustSale(null); load(); }} />
     </div>
   );
 }
