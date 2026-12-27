@@ -18,6 +18,7 @@ import { toast } from "sonner";
 import { Link } from "react-router-dom";
 import SaleItemsDialog from "@/components/sales/SaleItemsDialog";
 import SaleDateDialog from "@/components/sales/SaleDateDialog";
+import SaleCustomerDialog from "@/components/sales/SaleCustomerDialog";
 
 interface Variant { id: string; size: string | null; color: string | null; quantity: number; }
 interface Product {
@@ -104,6 +105,7 @@ export default function Sales() {
   // Editar forma de pagamento de venda finalizada
   const [payEdit, setPayEdit] = useState<SaleRow | null>(null);
   const [dateSale, setDateSale] = useState<SaleRow | null>(null);
+  const [custSale, setCustSale] = useState<SaleRow | null>(null);
   const [payMethod, setPayMethod] = useState<PaySimple>("dinheiro");
   const [payInstallments, setPayInstallments] = useState<number>(1);
   const [paySplitMode, setPaySplitMode] = useState(false);
@@ -721,6 +723,9 @@ export default function Sales() {
                   <Button size="sm" variant="outline" onClick={() => setDateSale(s)}>
                     <Pencil className="h-3.5 w-3.5 mr-1" /> Alterar data
                   </Button>
+                  <Button size="sm" variant="outline" onClick={() => setCustSale(s)}>
+                    <Pencil className="h-3.5 w-3.5 mr-1" /> Alterar cliente
+                  </Button>
                   <Button size="sm" variant="outline" onClick={() => openPayEdit(s)}>
                     <CreditCard className="h-3.5 w-3.5 mr-1" /> Forma de pagamento
                   </Button>
@@ -752,6 +757,7 @@ export default function Sales() {
       </GlassCard>
 
       <SaleDateDialog sale={dateSale} onOpenChange={(o) => !o && setDateSale(null)} onSaved={load} />
+      <SaleCustomerDialog sale={custSale} currentCustomerId={custSale?.customer_id} currentCustomerName={custSale?.customers?.name} onOpenChange={(o) => !o && setCustSale(null)} onSaved={load} />
 
       <Dialog open={!!payEdit} onOpenChange={(o) => !o && setPayEdit(null)}>
         <DialogContent className="glass-card border-border max-w-md max-h-[90vh] overflow-y-auto">
